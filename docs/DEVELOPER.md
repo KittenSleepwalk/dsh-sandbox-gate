@@ -30,7 +30,7 @@ lib/
 ├─ index.js        插件入口：注册 15 个工具 + tools.guard；所有返回值做 lossless JSON 归一化
 ├─ config.js       默认路径/端口/阈值；禁 8889、18787；GPU 阈值 util 40% / mem 65%
 ├─ paths.js        GatePaths：所有路径必须落在 sandboxRoot 内；拒绝主机 DSH_HOME/profile
-├─ host.js         从 asar 读主机 core 版本、profile 依赖/ bundles、主机指纹、端口占用
+├─ host.js         从 core.asar 读主机 core 版本、profile 依赖/ bundles、主机指纹、端口占用
 ├─ backup.js       portable 原始文件备份 + SHA256SUMS 校验
 ├─ baseline.js     安装 core、生成基线 profile、复制 link/file 依赖、pnpm install、原子替换
 ├─ run.js          创建/销毁一次性 run 副本；迁移 node_modules/.modules.yaml 的 virtualStoreDir

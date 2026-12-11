@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # dsh-sandbox-gate
 
@@ -23,7 +23,7 @@
 > - 但**只试验了这一台机器**，没有在第二台机器、也没有在其它 DSH 版本上验证过。
 > - 本插件会在你机器上创建/删除一次性沙盒副本、启动额外的 DSH 进程，并注册一个
 >   **安装守卫**（会拦截 `pnpm add` / `dsh plugin add` / `plugin_manager install_bundle`）。
->   安装前请先备份 `~/.dsh` 与 `D:\AIProgram` 之类你自己放插件的目录。
+>   安装前请先备份 `~/.dsh` 与 `D:\plugins` 这类你自己放插件的目录。
 >
 > **它是本系列其它插件的前置**：建议第一个安装本包，之后所有插件先过它的沙盒验证，过了再进主机。它不会自动接管，需要你在装上后主动调用 `sandbox_gate_install_test`。
 >

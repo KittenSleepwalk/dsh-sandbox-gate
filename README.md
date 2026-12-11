@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # dsh-sandbox-gate
 
@@ -23,7 +23,7 @@ A safety plugin for DeepSeek Harness Desktop: **install any candidate plugin int
 > - But it has **only been tried on that single machine** — never on a second machine, and never on other DSH versions.
 > - This plugin creates and deletes throwaway sandbox copies on your machine, starts extra DSH processes, and registers an
 >   **install guard** (it intercepts `pnpm add` / `dsh plugin add` / `plugin_manager install_bundle`).
->   Back up `~/.dsh` and your own plugin directories such as `D:\AIProgram` **before** installing.
+>   Back up `~/.dsh` and your own plugin directories such as `D:\plugins` **before** installing.
 >
 > **It is the prerequisite for the other plugins in this series**: install this package first, and let every plugin after it go through its sandbox verification before it reaches the host. It does not take over automatically — after installing, you have to call `sandbox_gate_install_test` yourself.
 >
