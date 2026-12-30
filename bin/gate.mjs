@@ -4,9 +4,9 @@
  *
  *   node bin/gate.mjs status
  *   node bin/gate.mjs calibrate [--force]
- *   node bin/gate.mjs sync [--dry-run]
+ *   node bin/gate.mjs sync [--dry-run]        （强制同步：主机核心+插件清单+基线镜像对账）
  *   node bin/gate.mjs backup
- *   node bin/gate.mjs baseline [--force]
+ *   node bin/gate.mjs baseline                （强制同步后对账基线镜像，自动新建代/保留上一代）
  *   node bin/gate.mjs audit --path <dir> | --spec <pkg>
  *   node bin/gate.mjs install-test --path <dir> [--restart-cycles 2] [--stability 60] [--gpu-wait 0]
  *   node bin/gate.mjs restart-test --run <id> [--cycles 1]
@@ -15,20 +15,25 @@
  *   node bin/gate.mjs resume [--run <id>]
  *   node bin/gate.mjs logs [--run <id>] [--lines 80]
  *   node bin/gate.mjs self-check
+ *   node bin/gate.mjs registration [--no-repair]
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadConfig } from '../lib/config.js'
 import { GatePaths } from '../lib/paths.js'
-import { calibrate, cachedInventory, detectHostCore, hostSnapshot, countSessions } from '../lib/host.js'
+import { calibrate, detectHostCore, hostSnapshot, countSessions } from '../lib/host.js'
 import { verifyBackup, buildBackup } from '../lib/backup.js'
 import { auditCandidate } from '../lib/audit.js'
-import { buildBaseline, verifyBaseline } from '../lib/baseline.js'
-import { runInstallTest, runRestartTest, ensureBackup, ensureBaseline, baselineSelfCheck, writeReport } from '../lib/pipeline.js'
+import { verifyBaseline } from '../lib/baseline.js'
+import { runInstallTest, runRestartTest, ensureBackup, baselineSelfCheck, writeReport } from '../lib/pipeline.js'
+import { prepareSandbox } from '../lib/sync.js'
 import { readInterrupt, writeInterrupt, clearInterrupt, readCheckpoint, INTERRUPT_OPTIONS, readReceipts } from '../lib/state.js'
 import { evaluateInstallCall, guardSelfTest } from '../lib/guard.js'
 import { hostInstall, previewHostInstall, listHostInstalls } from '../lib/host-install.js'
+import { checkLocalRegistration, repairLocalRegistration } from '../lib/registration.js'
 import { parityReport, syncLiveProfile } from '../lib/parity.js'
+import { copyCredentials, credentialsMeta } from '../lib/secrets.js'
+import { inheritModelLayer } from '../lib/model-layer.js'
 import { loadRun, disposeRun, saveRun } from '../lib/run.js'
 import { createRun } from '../lib/run.js'
 import { sampleGpu } from '../lib/hardware.js'
@@ -54,7 +59,11 @@ function parseFlags(list) {
   return out
 }
 
-const config = loadConfig({})
+const config = loadConfig({
+  sandboxRoot: typeof flags.sandboxRoot === 'string' ? flags.sandboxRoot : undefined,
+  hostProfileDir: typeof flags.hostProfileDir === 'string' ? flags.hostProfileDir : undefined,
+  hostDshHome: typeof flags.hostDshHome === 'string' ? flags.hostDshHome : undefined,
+})
 const paths = new GatePaths(config).ensureLayout()
 
 function print(value) {
@@ -62,6 +71,9 @@ function print(value) {
 }
 
 async function main() {
+  if (flags.forceBaseline || flags.forceCalibrate || (flags.force && (command === 'baseline' || command === 'sync'))) {
+    throw new Error('--force-baseline / --force-calibrate（及 baseline/sync 的 --force）已移除：进入沙盒前强制同步，基线镜像按沙盒签名自动新建代并保留上一代')
+  }
   switch (command) {
     case 'status': {
       const inventory = readJson(paths.hostInventory)
@@ -71,7 +83,17 @@ async function main() {
       const core = detectHostCore(config)
       print({
         sandboxRoot: config.sandboxRoot,
-        host: { coreVersion: core.version, source: core.source, profileHash: inventory?.host?.profileHash ?? null },
+        host: {
+          coreVersion: core.version,
+          source: core.source,
+          profileDir: config.hostProfileDir,
+          profileName: config.hostProfileName,
+          profileDirSource: config.hostProfileSource,
+          profileResolved: config.hostProfileResolved !== false,
+          dshHome: config.hostDshHome,
+          profileHash: inventory?.host?.profileHash ?? null,
+          probed: config.hostProfileResolved === false ? config.hostProfileProbed : undefined,
+        },
         sandbox: {
           coreVersion: inventory?.sandbox?.coreVersion ?? null,
           installedCore: fs.existsSync(paths.coreDir(core.version || config.coreVersion)),
@@ -87,8 +109,18 @@ async function main() {
         checkpoint: readCheckpoint(paths),
         interrupt: readInterrupt(paths),
         interruptOptions: INTERRUPT_OPTIONS,
-        hostSnapshot: hostSnapshot(config),
+        registration: checkLocalRegistration(config),
+        hostSnapshot: await hostSnapshot(config),
       })
+      return
+    }
+    case 'registration': {
+      const check = checkLocalRegistration(config)
+      if (flags.noRepair || flags.repair === false) {
+        print(check)
+        return
+      }
+      print(repairLocalRegistration(config, paths))
       return
     }
     case 'calibrate': {
@@ -96,10 +128,28 @@ async function main() {
       return
     }
     case 'sync': {
+      const dryRun = flags.dryRun === true || flags['dry-run'] === true
+      const log = (m) => console.error(String(m))
+      print(dryRun ? await syncLiveProfile(paths, config, { dryRun: true, log }) : await prepareSandbox(paths, config, { owner: 'sync', log }))
+      return
+    }
+    case 'seed-credentials': {
+      const source = path.resolve(flags.source || path.join(config.hostDshHome, '.credentials.yaml'))
+      const target = paths.check(flags.target || path.join(config.sandboxRoot, 'data', 'dsh-home', '.credentials.yaml'))
+      if (flags.dryRun === true || flags['dry-run'] === true) {
+        print({ ok: true, dryRun: true, source: credentialsMeta(source), target: credentialsMeta(target) })
+        return
+      }
+      print(copyCredentials(paths, config, { source, target, log: (line) => console.error(String(line)) }))
+      return
+    }
+    case 'model-layer': {
       print(
-        syncLiveProfile(paths, config, {
+        inheritModelLayer(paths, config, {
+          source: typeof flags.source === 'string' ? flags.source : undefined,
+          target: typeof flags.target === 'string' ? flags.target : undefined,
           dryRun: flags.dryRun === true || flags['dry-run'] === true,
-          log: (m) => console.error(m),
+          log: (line) => console.error(String(line)),
         }),
       )
       return
@@ -116,14 +166,16 @@ async function main() {
       return
     }
     case 'baseline': {
-      const inv = cachedInventory(paths, config, { force: Boolean(flags.force) }).inventory
-      const built = await ensureBaseline(paths, config, inv, { force: Boolean(flags.force) }, (m) => console.error(m))
-      print({ ...built, verify: verifyBaseline(paths) })
+      if (flags.force || flags.forceBaseline || flags.forceCalibrate) {
+        throw new Error('--force/--force-baseline/--force-calibrate 已移除：基线镜像自动对账（沙盒签名变化才新建代并保留上一代）')
+      }
+      const prepared = await prepareSandbox(paths, config, { owner: 'baseline', log: (m) => console.error(String(m)) })
+      print({ ...prepared, verify: verifyBaseline(paths) })
       return
     }
     case 'audit': {
       if (!flags.path && !flags.spec) throw new Error('需要 --path 或 --spec')
-      print(auditCandidate(paths, config, { path: flags.path, spec: flags.spec }))
+      print(await auditCandidate(paths, config, { path: flags.path, spec: flags.spec }))
       return
     }
     case 'install-test': {
@@ -136,8 +188,6 @@ async function main() {
         gpuWaitSec: flags.gpuWait !== undefined ? Number(flags.gpuWait) : 0,
         requireGpu: Boolean(flags.gpu),
         force: Boolean(flags.force),
-        forceBaseline: Boolean(flags.forceBaseline),
-        forceCalibrate: Boolean(flags.forceCalibrate),
         installLive: Boolean(flags.installLive),
         functionalCommand: flags.functionalCommand || flags.functional,
         log: (m) => console.error(`[gate] ${m}`),
@@ -257,7 +307,7 @@ async function main() {
         spec: flags.spec,
         confirm: flags.confirm === true ? undefined : flags.confirm,
       }
-      print(flags.confirm ? hostInstall(paths, config, args) : { preview: previewHostInstall(paths, config, args), hint: '传 --confirm <包名> 才会真正写入主机' })
+      print(flags.confirm ? await hostInstall(paths, config, args) : { preview: await previewHostInstall(paths, config, args), hint: '传 --confirm <包名> 才会真正写入主机' })
       return
     }
     case 'logs': {

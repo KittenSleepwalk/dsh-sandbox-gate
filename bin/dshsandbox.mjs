@@ -90,13 +90,28 @@ const node = path.join(root, 'runtimes', 'windows-x64', 'node', 'node.exe')
 const pnpm = path.join(root, 'runtimes', 'windows-x64', 'dsh', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
 const npmCli = path.join(root, 'runtimes', 'windows-x64', 'node', 'node_modules', 'npm', 'bin', 'npm-cli.js')
 const dshBin = path.join(root, 'runtimes', 'windows-x64', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
-const hostHome = path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
+
+// 主机 home / profile 现算：DSH 允许把配置目录挪到任意位置，这里不再假定 ~/.dsh。
+// 沙盒副本可能只拷了 bin/ 没拷 lib/，所以动态 import，失败就退回历史默认。
+let hostHome = path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
+let hostProfileDir = null
+try {
+  const locate = await import(new URL('../lib/host-locate.js', import.meta.url))
+  const layout = locate.resolveHostLayout({})
+  if (layout.dshHome) hostHome = layout.dshHome
+  if (layout.profileDir) hostProfileDir = layout.profileDir
+} catch {
+  /* 沙盒副本没有 lib 目录：沿用历史默认 */
+}
 
 const withinRoot = (p) => path.resolve(p).toLowerCase().startsWith(path.resolve(root).toLowerCase() + path.sep)
 
 if (!withinRoot(profileDir)) fail(`拒绝执行：目标 profile 不在沙盒根内（${profileDir}）`)
 if (path.resolve(home).toLowerCase() === path.resolve(hostHome).toLowerCase()) {
   fail(`拒绝执行：DSH_HOME 解析成了主机 home（${home}）`)
+}
+if (hostProfileDir && path.resolve(profileDir).toLowerCase() === path.resolve(hostProfileDir).toLowerCase()) {
+  fail(`拒绝执行：目标 profile 就是主机 profile（${profileDir}）`)
 }
 if (!fs.existsSync(node)) fail(`沙盒 node 不存在：${node}`)
 if (!fs.existsSync(pnpm)) fail(`沙盒 pnpm 不存在：${pnpm}`)
